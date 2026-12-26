@@ -17,7 +17,7 @@ from app.database import get_db
 
 from app.dependencies import require_role
 
-from app.models import Order, User
+from app.models import Order,Rider, User
 
 from app.schemas.order import (
     OrderCreate,
@@ -27,6 +27,9 @@ from app.schemas.order import (
 from app.services.order_state import (
     PLACED,
     READY,
+    ACCEPTED,
+    PICKED_UP,
+    DELIVERED,
     CANCELLED,
     validate_transition
 )
@@ -365,6 +368,110 @@ def mark_order_ready(
     )
 
     order.status = READY
+
+    db.commit()
+
+    db.refresh(order)
+
+    return order
+def get_locked_rider_order(
+    db: Session,
+    order_id: int,
+    user_id: int
+) -> Order:
+
+    rider = db.scalar(
+
+        select(Rider).where(
+            Rider.user_id == user_id
+        )
+    )
+
+    if rider is None:
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Rider profile not found"
+        )
+
+    order = db.scalar(
+
+        select(Order)
+        .where(
+            Order.id == order_id,
+            Order.rider_id == rider.id
+        )
+        .with_for_update()
+    )
+
+    if order is None:
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Assigned order not found"
+        )
+
+    return order
+@router.patch(
+    "/{order_id}/pickup",
+    response_model=OrderResponse,
+    summary="Mark assigned order as picked up"
+)
+def pickup_order(
+    order_id: int,
+
+    db: Session = Depends(get_db),
+
+    current_user: User = Depends(
+        require_role("rider")
+    )
+):
+
+    order = get_locked_rider_order(
+        db,
+        order_id,
+        current_user.id
+    )
+
+    validate_transition(
+        order.status,
+        PICKED_UP
+    )
+
+    order.status = PICKED_UP
+
+    db.commit()
+
+    db.refresh(order)
+
+    return order
+@router.patch(
+    "/{order_id}/deliver",
+    response_model=OrderResponse,
+    summary="Mark assigned order as delivered"
+)
+def deliver_order(
+    order_id: int,
+
+    db: Session = Depends(get_db),
+
+    current_user: User = Depends(
+        require_role("rider")
+    )
+):
+
+    order = get_locked_rider_order(
+        db,
+        order_id,
+        current_user.id
+    )
+
+    validate_transition(
+        order.status,
+        DELIVERED
+    )
+
+    order.status = DELIVERED
 
     db.commit()
 
