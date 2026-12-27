@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-
+from app.routers.accio import router as accio_router
 from app.routers.auth import (
     router as auth_router
 )
@@ -72,6 +72,8 @@ app.include_router(presence_router)
 app.include_router(tracking_router)
 
 app.include_router(payments_router)
+
+app.include_router(accio_router)
 
 
 @app.get("/")
