@@ -23,6 +23,7 @@ def lifecycle_admin(client, db_session):
     )
 
     db_session.add(admin)
+
     db_session.commit()
 
     response = client.post(
@@ -33,7 +34,7 @@ def lifecycle_admin(client, db_session):
         }
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
 
     return {
         "Authorization": (
@@ -58,8 +59,13 @@ def make_offer(
     client,
     order_id,
     admin_headers,
-    rider_headers
+    rider_headers,
+    pay_order
 ):
+
+    # Payment must succeed before dispatch.
+
+    pay_order(order_id)
 
     ready = client.patch(
         f"/orders/{order_id}/ready",
@@ -119,7 +125,8 @@ def test_complete_order_lifecycle(
     client,
     customer_headers,
     rider_headers,
-    lifecycle_admin
+    lifecycle_admin,
+    pay_order
 ):
 
     created = create_order(
@@ -129,6 +136,7 @@ def test_complete_order_lifecycle(
     )
 
     assert created.status_code == 201, created.text
+
     assert created.json()["status"] == "PLACED"
 
     order_id = created.json()["id"]
@@ -137,7 +145,8 @@ def test_complete_order_lifecycle(
         client,
         order_id,
         lifecycle_admin,
-        rider_headers
+        rider_headers,
+        pay_order
     )
 
     accepted = client.post(
@@ -146,6 +155,7 @@ def test_complete_order_lifecycle(
     )
 
     assert accepted.status_code == 200, accepted.text
+
     assert accepted.json()["status"] == "ACCEPTED"
 
     picked_up = client.patch(
@@ -154,6 +164,7 @@ def test_complete_order_lifecycle(
     )
 
     assert picked_up.status_code == 200, picked_up.text
+
     assert picked_up.json()["status"] == "PICKED_UP"
 
     delivered = client.patch(
@@ -162,6 +173,7 @@ def test_complete_order_lifecycle(
     )
 
     assert delivered.status_code == 200, delivered.text
+
     assert delivered.json()["status"] == "DELIVERED"
 
     final_order = client.get(
@@ -170,6 +182,7 @@ def test_complete_order_lifecycle(
     )
 
     assert final_order.status_code == 200
+
     assert final_order.json()["status"] == "DELIVERED"
 
 
@@ -179,7 +192,8 @@ def test_cannot_deliver_before_pickup(
     client,
     customer_headers,
     rider_headers,
-    lifecycle_admin
+    lifecycle_admin,
+    pay_order
 ):
 
     created = create_order(
@@ -196,7 +210,8 @@ def test_cannot_deliver_before_pickup(
         client,
         order_id,
         lifecycle_admin,
-        rider_headers
+        rider_headers,
+        pay_order
     )
 
     accepted = client.post(
@@ -204,7 +219,7 @@ def test_cannot_deliver_before_pickup(
         headers=rider_headers
     )
 
-    assert accepted.status_code == 200
+    assert accepted.status_code == 200, accepted.text
 
     delivered = client.patch(
         f"/orders/{order_id}/deliver",
@@ -225,7 +240,8 @@ def test_duplicate_pickup_rejected(
     client,
     customer_headers,
     rider_headers,
-    lifecycle_admin
+    lifecycle_admin,
+    pay_order
 ):
 
     created = create_order(
@@ -242,7 +258,8 @@ def test_duplicate_pickup_rejected(
         client,
         order_id,
         lifecycle_admin,
-        rider_headers
+        rider_headers,
+        pay_order
     )
 
     accepted = client.post(
@@ -250,7 +267,7 @@ def test_duplicate_pickup_rejected(
         headers=rider_headers
     )
 
-    assert accepted.status_code == 200
+    assert accepted.status_code == 200, accepted.text
 
     first = client.patch(
         f"/orders/{order_id}/pickup",
@@ -315,7 +332,8 @@ def test_customer_cannot_deliver_order(
     )
 
     assert response.status_code == 403
-    
+
+
 # 6. Unauthenticated user cannot pick up
 
 def test_unauthenticated_cannot_pickup(client):
@@ -353,13 +371,46 @@ def test_nonexistent_assigned_order(
     assert response.status_code == 404
 
 
+# Helper to register another rider
+
+def register_other_rider(client):
+
+    registration = client.post(
+        "/auth/register",
+        json={
+            "email": "other-rider@test.example",
+            "password": "Rider12345",
+            "role": "rider"
+        }
+    )
+
+    assert registration.status_code == 201, registration.text
+
+    login = client.post(
+        "/auth/login",
+        json={
+            "email": "other-rider@test.example",
+            "password": "Rider12345"
+        }
+    )
+
+    assert login.status_code == 200, login.text
+
+    return {
+        "Authorization": (
+            f"Bearer {login.json()['access_token']}"
+        )
+    }
+
+
 # 9. Another rider cannot pick up assigned order
 
 def test_another_rider_cannot_pickup(
     client,
     customer_headers,
     rider_headers,
-    lifecycle_admin
+    lifecycle_admin,
+    pay_order
 ):
 
     created = create_order(
@@ -376,7 +427,8 @@ def test_another_rider_cannot_pickup(
         client,
         order_id,
         lifecycle_admin,
-        rider_headers
+        rider_headers,
+        pay_order
     )
 
     accepted = client.post(
@@ -384,34 +436,9 @@ def test_another_rider_cannot_pickup(
         headers=rider_headers
     )
 
-    assert accepted.status_code == 200
+    assert accepted.status_code == 200, accepted.text
 
-    registration = client.post(
-        "/auth/register",
-        json={
-            "email": "other-rider@test.example",
-            "password": "Rider12345",
-            "role": "rider"
-        }
-    )
-
-    assert registration.status_code == 201, registration.text
-
-    login = client.post(
-        "/auth/login",
-        json={
-            "email": "other-rider@test.example",
-            "password": "Rider12345"
-        }
-    )
-
-    assert login.status_code == 200
-
-    other_headers = {
-        "Authorization": (
-            f"Bearer {login.json()['access_token']}"
-        )
-    }
+    other_headers = register_other_rider(client)
 
     response = client.patch(
         f"/orders/{order_id}/pickup",
@@ -427,7 +454,8 @@ def test_another_rider_cannot_deliver(
     client,
     customer_headers,
     rider_headers,
-    lifecycle_admin
+    lifecycle_admin,
+    pay_order
 ):
 
     created = create_order(
@@ -444,7 +472,8 @@ def test_another_rider_cannot_deliver(
         client,
         order_id,
         lifecycle_admin,
-        rider_headers
+        rider_headers,
+        pay_order
     )
 
     accepted = client.post(
@@ -452,41 +481,16 @@ def test_another_rider_cannot_deliver(
         headers=rider_headers
     )
 
-    assert accepted.status_code == 200
+    assert accepted.status_code == 200, accepted.text
 
     pickup = client.patch(
         f"/orders/{order_id}/pickup",
         headers=rider_headers
     )
 
-    assert pickup.status_code == 200
+    assert pickup.status_code == 200, pickup.text
 
-    registration = client.post(
-        "/auth/register",
-        json={
-            "email": "other-rider@test.example",
-            "password": "Rider12345",
-            "role": "rider"
-        }
-    )
-
-    assert registration.status_code == 201, registration.text
-
-    login = client.post(
-        "/auth/login",
-        json={
-            "email": "other-rider@test.example",
-            "password": "Rider12345"
-        }
-    )
-
-    assert login.status_code == 200
-
-    other_headers = {
-        "Authorization": (
-            f"Bearer {login.json()['access_token']}"
-        )
-    }
+    other_headers = register_other_rider(client)
 
     response = client.patch(
         f"/orders/{order_id}/deliver",

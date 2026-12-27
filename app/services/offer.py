@@ -5,7 +5,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-
+from app.services.payment import require_successful_payment
 from app.models import Order, OrderOffer, Rider
 from app.services.order_state import (
     READY,
@@ -123,6 +123,10 @@ def create_offer(
     order = get_locked_order(
         db,
         order_id
+    )
+    require_successful_payment(
+    db,
+    order.id
     )
 
     expire_pending_offers(
@@ -331,6 +335,10 @@ def accept_offer(
         db,
         offer_id,
         rider_id
+    )
+    require_successful_payment(
+    db,
+    order.id
     )
 
     validate_pending_offer(

@@ -255,3 +255,24 @@ def process_webhook(
 
         "payment_status": target_status
     }
+def require_successful_payment(
+    db: Session,
+    order_id: int
+) -> Payment:
+
+    payment = db.scalar(
+        select(Payment)
+        .where(
+            Payment.order_id == order_id
+        )
+        .with_for_update()
+    )
+
+    if payment is None or payment.status != "SUCCESS":
+
+        raise HTTPException(
+            status_code=409,
+            detail="Successful payment required before dispatch"
+        )
+
+    return payment

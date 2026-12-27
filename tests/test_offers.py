@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
+
 from sqlalchemy import select
 
 from app.models import Order, OrderOffer, Rider, User
@@ -46,7 +47,12 @@ def admin_headers(client, db_session):
 
 
 @pytest.fixture
-def ready_order(client, customer_headers, db_session):
+def ready_order(
+    client,
+    customer_headers,
+    db_session,
+    pay_order
+):
 
     response = client.post(
         "/orders",
@@ -61,6 +67,8 @@ def ready_order(client, customer_headers, db_session):
 
     order_id = response.json()["id"]
 
+    pay_order(order_id)
+
     order = db_session.get(Order, order_id)
 
     order.status = "READY"
@@ -71,7 +79,11 @@ def ready_order(client, customer_headers, db_session):
 
 
 @pytest.fixture
-def available_rider(client, rider_headers, db_session):
+def available_rider(
+    client,
+    rider_headers,
+    db_session
+):
 
     response = client.patch(
         "/riders/me/location",
@@ -93,10 +105,10 @@ def available_rider(client, rider_headers, db_session):
     assert response.status_code == 200, response.text
 
     rider = db_session.scalar(
-    select(Rider)
-    .join(User, Rider.user_id == User.id)
-    .where(User.email == "rider@test.example")
-)
+        select(Rider)
+        .join(User, Rider.user_id == User.id)
+        .where(User.email == "rider@test.example")
+    )
 
     assert rider is not None
 
@@ -127,6 +139,7 @@ def pending_offer(
 
 
 # 1. Admin can create an offer
+
 def test_create_offer(pending_offer):
 
     assert pending_offer["status"] == "PENDING"
@@ -135,6 +148,7 @@ def test_create_offer(pending_offer):
 
 
 # 2. Customer cannot create an offer
+
 def test_customer_cannot_create_offer(
     client,
     customer_headers,
@@ -156,6 +170,7 @@ def test_customer_cannot_create_offer(
 
 
 # 3. Unauthenticated offer creation is rejected
+
 def test_create_offer_unauthenticated(client):
 
     response = client.post(
@@ -171,6 +186,7 @@ def test_create_offer_unauthenticated(client):
 
 
 # 4. Duplicate pending offer is rejected
+
 def test_duplicate_pending_offer(
     client,
     admin_headers,
@@ -191,6 +207,7 @@ def test_duplicate_pending_offer(
 
 
 # 5. Offline rider cannot receive an offer
+
 def test_offline_rider_offer(
     client,
     admin_headers,
@@ -200,7 +217,9 @@ def test_offline_rider_offer(
 ):
 
     rider = db_session.get(Rider, available_rider)
+
     rider.is_available = False
+
     db_session.commit()
 
     response = client.post(
@@ -214,10 +233,12 @@ def test_offline_rider_offer(
     )
 
     assert response.status_code == 409
+
     assert response.json()["detail"] == "Rider is offline"
 
 
 # 6. Rider can see pending offers
+
 def test_list_pending_offers(
     client,
     rider_headers,
@@ -240,6 +261,7 @@ def test_list_pending_offers(
 
 
 # 7. Customer cannot list rider offers
+
 def test_customer_cannot_list_offers(
     client,
     customer_headers
@@ -254,6 +276,7 @@ def test_customer_cannot_list_offers(
 
 
 # 8. Rider can accept an offer
+
 def test_accept_offer(
     client,
     rider_headers,
@@ -267,7 +290,9 @@ def test_accept_offer(
     )
 
     assert response.status_code == 200
+
     assert response.json()["status"] == "ACCEPTED"
+
     assert response.json()["responded_at"] is not None
 
     db_session.expire_all()
@@ -278,10 +303,12 @@ def test_accept_offer(
     )
 
     assert order.status == "ACCEPTED"
+
     assert order.rider_id == pending_offer["rider_id"]
 
 
 # 9. Duplicate acceptance is rejected
+
 def test_duplicate_acceptance(
     client,
     rider_headers,
@@ -301,10 +328,12 @@ def test_duplicate_acceptance(
     )
 
     assert first.status_code == 200
+
     assert second.status_code == 409
 
 
 # 10. Rider can reject an offer
+
 def test_reject_offer(
     client,
     rider_headers,
@@ -318,6 +347,7 @@ def test_reject_offer(
     )
 
     assert response.status_code == 200
+
     assert response.json()["status"] == "REJECTED"
 
     db_session.expire_all()
@@ -328,10 +358,12 @@ def test_reject_offer(
     )
 
     assert order.status == "READY"
+
     assert order.rider_id is None
 
 
 # 11. Rejected offer cannot be accepted
+
 def test_accept_rejected_offer(
     client,
     rider_headers,
@@ -349,10 +381,12 @@ def test_accept_rejected_offer(
     )
 
     assert rejected.status_code == 200
+
     assert accepted.status_code == 409
 
 
 # 12. Customer cannot accept an offer
+
 def test_customer_cannot_accept_offer(
     client,
     customer_headers,
@@ -368,6 +402,7 @@ def test_customer_cannot_accept_offer(
 
 
 # 13. Missing offer returns 404
+
 def test_missing_offer(
     client,
     rider_headers
@@ -382,6 +417,7 @@ def test_missing_offer(
 
 
 # 14. Expired offer cannot be accepted
+
 def test_expired_offer(
     client,
     rider_headers,
@@ -407,6 +443,7 @@ def test_expired_offer(
     )
 
     assert response.status_code == 409
+
     assert response.json()["detail"] == "Offer has expired"
 
     db_session.expire_all()
@@ -420,6 +457,7 @@ def test_expired_offer(
 
 
 # 15. Invalid distance is rejected
+
 def test_invalid_offer_distance(
     client,
     admin_headers,
@@ -438,3 +476,130 @@ def test_invalid_offer_distance(
     )
 
     assert response.status_code == 422
+
+
+# 16. Unpaid order cannot be dispatched
+
+def test_unpaid_order_cannot_receive_offer(
+    client,
+    customer_headers,
+    admin_headers,
+    available_rider,
+    db_session
+):
+
+    response = client.post(
+        "/orders",
+        json=ORDER_DATA,
+        headers={
+            **customer_headers,
+            "Idempotency-Key": "unpaid-offer-001"
+        }
+    )
+
+    assert response.status_code == 201, response.text
+
+    order_id = response.json()["id"]
+
+    order = db_session.get(Order, order_id)
+
+    order.status = "READY"
+
+    db_session.commit()
+
+    response = client.post(
+        "/offers",
+        json={
+            "order_id": order_id,
+            "rider_id": available_rider,
+            "distance_km": 1.5
+        },
+        headers=admin_headers
+    )
+
+    assert response.status_code == 409
+
+    assert (
+        response.json()["detail"]
+        == "Successful payment required before dispatch"
+    )
+
+    offers = db_session.scalars(
+        select(OrderOffer).where(
+            OrderOffer.order_id == order_id
+        )
+    ).all()
+
+    assert len(offers) == 0
+
+
+# 17. Rider cannot accept an offer without payment
+
+def test_unpaid_offer_cannot_be_accepted(
+    client,
+    customer_headers,
+    rider_headers,
+    available_rider,
+    db_session
+):
+
+    response = client.post(
+        "/orders",
+        json=ORDER_DATA,
+        headers={
+            **customer_headers,
+            "Idempotency-Key": "unpaid-accept-001"
+        }
+    )
+
+    assert response.status_code == 201, response.text
+
+    order_id = response.json()["id"]
+
+    order = db_session.get(Order, order_id)
+
+    order.status = "READY"
+
+    db_session.commit()
+
+    # Simulate an existing offer created before payment
+    # validation was enforced.
+
+    offer = OrderOffer(
+        order_id=order_id,
+        rider_id=available_rider,
+        distance_km=1.5,
+        status="PENDING",
+        expires_at=(
+            datetime.now(timezone.utc)
+            + timedelta(seconds=30)
+        )
+    )
+
+    db_session.add(offer)
+
+    db_session.commit()
+
+    response = client.post(
+        f"/offers/{offer.id}/accept",
+        headers=rider_headers
+    )
+
+    assert response.status_code == 409
+
+    assert (
+        response.json()["detail"]
+        == "Successful payment required before dispatch"
+    )
+
+    db_session.expire_all()
+
+    order = db_session.get(Order, order_id)
+
+    offer = db_session.get(OrderOffer, offer.id)
+
+    assert order.status == "READY"
+
+    assert order.rider_id is None
+
+    assert offer.status == "PENDING"

@@ -8,7 +8,9 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base, get_db
+from app.models import Payment
 import app.models
+
 from app.main import app as fastapi_app
 
 
@@ -99,7 +101,10 @@ def client(db_session):
             yield test_client
 
     finally:
-        fastapi_app.dependency_overrides.pop(get_db, None)
+        fastapi_app.dependency_overrides.pop(
+            get_db,
+            None
+        )
 
 
 @pytest.fixture
@@ -178,3 +183,25 @@ def rider_headers(client, rider):
     return {
         "Authorization": f"Bearer {token}"
     }
+
+
+# Simulate successful payment for tests that require
+# an already-paid order before dispatch or acceptance.
+
+@pytest.fixture
+def pay_order(db_session):
+
+    def _pay_order(order_id):
+
+        payment = Payment(
+            order_id=order_id,
+            amount=100.0,
+            status="SUCCESS"
+        )
+
+        db_session.add(payment)
+        db_session.commit()
+
+        return payment
+
+    return _pay_order

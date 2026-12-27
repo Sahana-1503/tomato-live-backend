@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 
-from app.models import Order, OrderOffer
+from app.models import Order, OrderOffer, Payment
 
 from app.services.dispatch import find_nearest_rider
 
@@ -159,21 +159,18 @@ def run_dispatch_cycle() -> None:
     with SessionLocal() as db:
 
         order_ids = db.scalars(
-
-            select(Order.id)
-
-            .where(
-
-                Order.status == READY,
-
-                Order.rider_id.is_(None)
-            )
-
-            .order_by(Order.created_at)
-
-            .limit(100)
-        ).all()
-
+    select(Order.id)
+    .where(
+        Order.status == READY,
+        Order.rider_id.is_(None),
+        Order.id.in_(
+            select(Payment.order_id)
+            .where(Payment.status == "SUCCESS")
+        )
+    )
+    .order_by(Order.created_at)
+    .limit(100)
+).all()
         db.rollback()
 
         for order_id in order_ids:
